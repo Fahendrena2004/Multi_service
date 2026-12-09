@@ -6,6 +6,7 @@ import com.multiservice.printmanager.models.DocumentAnalysis;
 import com.multiservice.printmanager.models.PriceSettings;
 import com.multiservice.printmanager.services.DocumentService;
 import com.multiservice.printmanager.services.PriceService;
+import com.multiservice.printmanager.services.StorageErrorHelper;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -157,9 +158,25 @@ public class MainFrame extends JFrame {
                     DocumentAnalysis analysis = get();
                     currentResult = new AnalysisResult(analysis.getSourceFile(), analysis.getTotalPages(), analysis.getColorPages(),
                             analysis.getBlackWhitePages(), priceService.calculate(analysis.getColorPages(), analysis.getBlackWhitePages()));
-                    database.save(currentResult); showResult(currentResult); status.setText("Analyse terminée • Résultat ajouté à l’historique");
+                    showResult(currentResult);
+                    try {
+                        database.save(currentResult);
+                        status.setText("Analyse terminée • Résultat ajouté à l’historique");
+                    } catch (Exception storageError) {
+                        status.setText("Analyse terminée • Historique non enregistré");
+                        String message = StorageErrorHelper.isDiskFull(storageError)
+                                ? StorageErrorHelper.diskFullMessage() + " Le résultat de l’analyse est affiché, mais n’a pas été ajouté à l’historique."
+                                : "L’analyse est terminée, mais l’historique n’a pas pu être enregistré : " + storageError.getMessage();
+                        JOptionPane.showMessageDialog(MainFrame.this, message, "Historique non enregistré", JOptionPane.WARNING_MESSAGE);
+                    }
                 }
-                catch (Exception ex) { Throwable cause = ex.getCause() == null ? ex : ex.getCause(); status.setText("L’analyse a échoué"); JOptionPane.showMessageDialog(MainFrame.this, cause.getMessage(), "Erreur d’analyse", JOptionPane.ERROR_MESSAGE); }
+                catch (Exception ex) {
+                    Throwable cause = ex.getCause() == null ? ex : ex.getCause(); status.setText("L’analyse a échoué");
+                    String message = StorageErrorHelper.isDiskFull(cause)
+                            ? StorageErrorHelper.diskFullMessage() + " L’analyse n’a pas pu se terminer."
+                            : cause.getMessage();
+                    JOptionPane.showMessageDialog(MainFrame.this, message, "Erreur d’analyse", JOptionPane.ERROR_MESSAGE);
+                }
                 finally { progress.setVisible(false); setActionsEnabled(true); }
             }
         }.execute();
@@ -175,8 +192,20 @@ public class MainFrame extends JFrame {
         form.add(new JLabel("Seuil couleur (0 à 100 %)")); form.add(threshold); form.add(new JLabel("Tolérance des nuances (0 à 255)")); form.add(tolerance);
         form.add(new JLabel("Plus le seuil est bas, plus la détection est sensible.")); form.add(new JLabel("Valeur conseillée : 24"));
         if (JOptionPane.showConfirmDialog(this, form, "Tarifs et détection", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
-        try { priceService.save(new PriceSettings(Long.parseLong(color.getText().trim()), Long.parseLong(bw.getText().trim()), Integer.parseInt(threshold.getText().trim()), Integer.parseInt(tolerance.getText().trim()))); refreshPricingSummary(); status.setText("Paramètres enregistrés"); }
-        catch (Exception ex) { JOptionPane.showMessageDialog(this, "Valeurs invalides. Les tarifs doivent être positifs, le seuil entre 0 et 100 et la tolérance entre 0 et 255.", "Paramètres invalides", JOptionPane.ERROR_MESSAGE); }
+        final PriceSettings updated;
+        try {
+            updated = new PriceSettings(Long.parseLong(color.getText().trim()), Long.parseLong(bw.getText().trim()),
+                    Integer.parseInt(threshold.getText().trim()), Integer.parseInt(tolerance.getText().trim()));
+        } catch (Exception invalidInput) {
+            JOptionPane.showMessageDialog(this, "Valeurs invalides. Les tarifs doivent être positifs, le seuil entre 0 et 100 et la tolérance entre 0 et 255.", "Paramètres invalides", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        try { priceService.save(updated); refreshPricingSummary(); status.setText("Paramètres enregistrés"); }
+        catch (Exception storageError) {
+            String message = StorageErrorHelper.isDiskFull(storageError) ? StorageErrorHelper.diskFullMessage()
+                    : "Impossible d’enregistrer les paramètres : " + storageError.getMessage();
+            JOptionPane.showMessageDialog(this, message, "Enregistrement impossible", JOptionPane.ERROR_MESSAGE);
+        }
     }
     private void showHistory() {
         try {
